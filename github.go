@@ -2,10 +2,14 @@ package bget
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/ioutil"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/AlecAivazis/survey/v2"
 )
@@ -145,23 +149,52 @@ func InstallBin(src string, binName string, binDir string) error {
 		}
 	}
 
-	os.MkdirAll(binDir, 0755)
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		return err
+	}
 
-	// Try to move it
 	err := os.Rename(src, dest)
-
-	// TODO: handle permission error
-	// Sometimes you need sudo access to the binDir
+	if errors.Is(err, syscall.EXDEV) {
+		err = copyBin(src, dest)
+	} else if err == nil {
+		err = os.Chmod(dest, 0755)
+	}
 	if err != nil {
 		return err
 	}
 
-	// Make dest executable
-	err = os.Chmod(dest, 0755)
-
 	println("Installed to:", dest)
+	return nil
+}
 
-	return err
+// Stage the copy beside dest so a failed copy cannot truncate an existing binary.
+func copyBin(src, dest string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := ioutil.TempFile(filepath.Dir(dest), ".bget-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(out.Name())
+
+	_, err = io.Copy(out, in)
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(out.Name(), 0755); err != nil {
+		return err
+	}
+	if err := os.Rename(out.Name(), dest); err != nil {
+		return err
+	}
+	return os.Remove(src)
 }
 
 func GetBinFromDir(dir string) (string, error) {
